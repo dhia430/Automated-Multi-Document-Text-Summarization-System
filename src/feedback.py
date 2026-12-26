@@ -5,9 +5,11 @@ from __future__ import annotations
 import csv
 import json
 import os
+import smtplib
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+from email.message import EmailMessage
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -23,6 +25,7 @@ class FeedbackEntry:
 
     strategy_id: str
     strategy_name: str
+    overall_stars: int
     faithfulness_rating: int
     concision_rating: int
     fluency_rating: int
@@ -98,7 +101,7 @@ class LocalCSVJSONLBackend(FeedbackBackend):
 
 
 class WebhookFeedbackBackend(FeedbackBackend):
-    """Remote HTTP Webhook connector (e.g., n8n, Make, Zapier, custom API)."""
+    """Remote HTTP Webhook connector (e.g., Formspree, Web3Forms, n8n, Make)."""
 
     name = "webhook"
 
@@ -112,6 +115,62 @@ class WebhookFeedbackBackend(FeedbackBackend):
         resp = requests.post(self.webhook_url, json=entry.to_dict(), timeout=self.timeout_s)
         resp.raise_for_status()
         return True, "Transmis au connecteur Webhook distant"
+
+
+class EmailFeedbackBackend(FeedbackBackend):
+    """Send each feedback & star rating directly to the owner's email via SMTP (st.secrets)."""
+
+    name = "email_smtp"
+
+    def __init__(
+        self,
+        smtp_host: str,
+        smtp_port: int,
+        smtp_user: str,
+        smtp_password: str,
+        recipient_email: str,
+    ) -> None:
+        self.smtp_host = smtp_host
+        self.smtp_port = smtp_port
+        self.smtp_user = smtp_user
+        self.smtp_password = smtp_password
+        self.recipient_email = recipient_email
+
+    def save(self, entry: FeedbackEntry) -> Tuple[bool, str]:
+        stars_visual = "★" * entry.overall_stars + "☆" * (5 - entry.overall_stars)
+        msg = EmailMessage()
+        msg["Subject"] = f"[Summarizer Feedback] {stars_visual} ({entry.overall_stars}/5) - {entry.strategy_name}"
+        msg["From"] = self.smtp_user
+        msg["To"] = self.recipient_email
+        msg.set_content(
+            "\n".join(
+                [
+                    f"Date (UTC): {entry.timestamp_utc}",
+                    f"Overall Rating: {stars_visual} ({entry.overall_stars}/5)",
+                    f"Strategy: {entry.strategy_name} ({entry.strategy_id})",
+                    f"Faithfulness: {entry.faithfulness_rating}/5",
+                    f"Concision: {entry.concision_rating}/5",
+                    f"Fluency: {entry.fluency_rating}/5",
+                    f"Hallucination reported: {'Yes' if entry.hallucination_detected else 'No'}",
+                    f"Document: {entry.document_label} ({entry.source_words} -> {entry.summary_words} words)",
+                    "",
+                    "User Comment:",
+                    entry.comment or "(No comment)",
+                ]
+            )
+        )
+
+        if self.smtp_port == 465:
+            with smtplib.SMTP_SSL(self.smtp_host, self.smtp_port, timeout=15) as server:
+                server.login(self.smtp_user, self.smtp_password)
+                server.send_message(msg)
+        else:
+            with smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=15) as server:
+                server.starttls()
+                server.login(self.smtp_user, self.smtp_password)
+                server.send_message(msg)
+
+        return True, f"Email envoyé à {self.recipient_email}"
 
 
 class HuggingFaceDatasetBackend(FeedbackBackend):
@@ -199,9 +258,45 @@ def get_feedback_backend(data_dir: str | Path = "data") -> CompositeFeedbackBack
     if webhook_url:
         remotes.append(WebhookFeedbackBackend(webhook_url))
 
+    smtp_user = _get_secret("SMTP_USER")
+    smtp_password = _get_secret("SMTP_PASSWORD")
+    if smtp_user and smtp_password:
+        smtp_host = _get_secret("SMTP_HOST") or "smtp.gmail.com"
+        smtp_port = int(_get_secret("SMTP_PORT") or "587")
+        recipient = _get_secret("FEEDBACK_EMAIL_TO") or "dhia3gdara@gmail.com"
+        remotes.append(EmailFeedbackBackend(smtp_host, smtp_port, smtp_user, smtp_password, recipient))
+
     hf_token = _get_secret("HF_TOKEN")
     hf_repo = _get_secret("HF_FEEDBACK_REPO")
     if hf_token and hf_repo:
         remotes.append(HuggingFaceDatasetBackend(hf_token, hf_repo, local_backend.jsonl_path))
 
     return CompositeFeedbackBackend(local_backend, remotes)
+
+
+def compute_rating_summary(entries: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Compute Google Play-style aggregated star ratings without exposing private comments."""
+    distribution = {5: 0, 4: 0, 3: 0, 2: 0, 1: 0}
+    stars_list: List[int] = []
+
+    for row in entries:
+        raw = row.get("overall_stars")
+        if raw is None:
+            # Backward compatibility for older entries without overall_stars
+            ratings = [
+                int(row.get("faithfulness_rating", 4)),
+                int(row.get("concision_rating", 4)),
+                int(row.get("fluency_rating", 4)),
+            ]
+            raw = round(sum(ratings) / len(ratings))
+        star = max(1, min(5, int(raw)))
+        distribution[star] += 1
+        stars_list.append(star)
+
+    total = len(stars_list)
+    avg = round(sum(stars_list) / total, 1) if total > 0 else 0.0
+    return {
+        "total_reviews": total,
+        "average_stars": avg,
+        "distribution": distribution,
+    }

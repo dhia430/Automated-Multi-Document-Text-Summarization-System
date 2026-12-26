@@ -414,11 +414,24 @@ def get_llm_secret_status() -> Dict[str, Any]:
     return {"available": False, "provider": None, "key": None}
 
 
+def format_structured_summary(summary_text: str, lang: str = "fr") -> str:
+    """Format a summary into a Gemini-style Executive Overview + Key Points bullet list."""
+    sentences = split_sentences(summary_text)
+    if len(sentences) <= 2:
+        return summary_text.strip()
+
+    overview = sentences[0]
+    bullets = "\n".join(f"- {s}" for s in sentences[1:])
+    if lang == "en":
+        return f"**Overview**\n{overview}\n\n**Key Points**\n{bullets}"
+    return f"**Synthèse générale**\n{overview}\n\n**Points clés**\n{bullets}"
+
+
 def _call_llm_api(
     prompt_text: str,
     provider: str,
     api_key: str,
-    max_words: int = 160,
+    max_words: int = 220,
     target_language: str = "auto",
 ) -> str:
     """Call Gemini or OpenAI REST API with optional target output language."""
@@ -433,7 +446,8 @@ def _call_llm_api(
 
     system_instruction = (
         "You are a precise NLP summarization assistant. "
-        f"Summarize the provided text faithfully in at most {max_words} words. "
+        f"Summarize the provided text faithfully in at most {max_words} words, structured with a short overview "
+        "followed by clear bullet points for the main ideas. "
         f"{lang_rule} Preserve all key facts and numbers without inventing any information."
     )
 
@@ -537,6 +551,7 @@ def run_summarization(
                 summary = summarize_tfidf(cleaned, target_sentences=extractive_sentences, ratio=extractive_ratio)
             else:
                 summary = summarize_textrank(cleaned, target_sentences=extractive_sentences, ratio=extractive_ratio)
+            summary_raw = summary
             summary = _maybe_translate(summary)
             _report(1.0, f"{strategy_name} terminé.")
             return SummaryResult(
@@ -547,7 +562,12 @@ def run_summarization(
                 num_chunks=1,
                 used_map_reduce=False,
                 warnings=warnings,
-                metadata={"kind": "extractive", "source_lang": source_lang, "target_lang": target_language},
+                metadata={
+                    "kind": "extractive",
+                    "source_lang": source_lang,
+                    "target_lang": target_language,
+                    "pre_translation_summary": summary_raw if summary != summary_raw else None,
+                },
             )
 
         effective_chunk_words = chunk_words or meta["default_chunk_words"]
@@ -587,6 +607,7 @@ def run_summarization(
                 combined = " ".join(intermediate_summaries)
                 summary = _generate_hf_text(model_bundle, model_id, combined, max_new_tokens, min_length)
 
+            summary_raw = summary
             summary = _maybe_translate(summary)
             _report(1.0, f"{strategy_name} terminé.")
             return SummaryResult(
@@ -603,6 +624,7 @@ def run_summarization(
                     "device": device_info,
                     "source_lang": source_lang,
                     "target_lang": target_language,
+                    "pre_translation_summary": summary_raw if summary != summary_raw else None,
                 },
             )
 

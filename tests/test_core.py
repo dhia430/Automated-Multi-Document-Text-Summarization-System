@@ -8,10 +8,10 @@ import unittest
 from pathlib import Path
 
 from src.faithfulness import audit_faithfulness
-from src.feedback import FeedbackEntry, LocalCSVJSONLBackend
+from src.feedback import FeedbackEntry, LocalCSVJSONLBackend, compute_rating_summary
 from src.i18n import t
 from src.metrics import compute_concision_metrics, evaluate_summary
-from src.summarizers import chunk_text_with_overlap, detect_language, run_summarization
+from src.summarizers import chunk_text_with_overlap, detect_language, format_structured_summary, run_summarization
 from src.utils import build_json_report, build_markdown_report, build_pdf_report, load_sample_texts, merge_documents
 
 
@@ -77,6 +77,7 @@ class TestFeedbackAndUtils(unittest.TestCase):
             entry = FeedbackEntry(
                 strategy_id="tfidf",
                 strategy_name="TF-IDF Extractif (scikit-learn)",
+                overall_stars=5,
                 faithfulness_rating=5,
                 concision_rating=4,
                 fluency_rating=4,
@@ -91,6 +92,11 @@ class TestFeedbackAndUtils(unittest.TestCase):
             self.assertEqual(len(loaded), 1)
             self.assertEqual(loaded[0]["strategy_id"], "tfidf")
             self.assertTrue((Path(tmpdir) / "feedback.csv").exists())
+
+            stats = compute_rating_summary(loaded)
+            self.assertEqual(stats["total_reviews"], 1)
+            self.assertEqual(stats["average_stars"], 5.0)
+            self.assertEqual(stats["distribution"][5], 1)
 
     def test_samples_and_reports(self) -> None:
         samples = load_sample_texts("data/sample_texts.json")
@@ -122,6 +128,9 @@ class TestFeedbackAndUtils(unittest.TestCase):
         self.assertEqual(detect_language(SAMPLE_TEXT), "fr")
         self.assertEqual(detect_language("The European Union adopted new rules for artificial intelligence."), "en")
         self.assertNotEqual(t("fr", "run_btn"), t("en", "run_btn"))
+        structured = format_structured_summary(SAMPLE_TEXT, lang="en")
+        self.assertIn("**Overview**", structured)
+        self.assertIn("**Key Points**", structured)
 
 
 if __name__ == "__main__":
