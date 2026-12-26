@@ -11,6 +11,7 @@ from src.i18n import t
 from src.metrics import evaluate_summary
 from src.summarizers import (
     AVAILABLE_STRATEGIES,
+    detect_language,
     format_structured_summary,
     get_llm_secret_status,
     run_summarization,
@@ -220,9 +221,7 @@ def _execute_pipeline(cfg: dict) -> None:
         raw_summary = res.summary
         display_summary = raw_summary
         if res.ok and cfg["structured_format"] and "**" not in raw_summary:
-            out_lang = res.metadata.get("target_lang")
-            if out_lang not in ("fr", "en", "ar"):
-                out_lang = res.metadata.get("source_lang", lang)
+            out_lang = detect_language(raw_summary)
             display_summary = format_structured_summary(raw_summary, lang=out_lang)
 
         record = {

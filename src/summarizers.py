@@ -349,56 +349,72 @@ def _load_translation_model(src_lang: str, tgt_lang: str) -> Tuple[Any, Any]:
 
 
 def _translate_summary(summary_text: str, src_lang: str, tgt_lang: str) -> str:
-    """Translate the short final summary using lightweight HTTP translators (zero PyTorch RAM), with HF fallback."""
-    # 1. Primary: deep-translator (fast, 0 MB model RAM, no torch.load UnpicklingError)
+    """Translate the short final summary using lightweight HTTP translators (zero PyTorch RAM)."""
+    sentences = split_sentences(summary_text) or [summary_text]
+
+    # 1. Primary: deep-translator (chunked safely under 1500 chars)
     try:
         from deep_translator import GoogleTranslator
 
         translator = GoogleTranslator(source=src_lang, target=tgt_lang)
-        # Translate sentence-by-sentence if long, or in one call for short summaries
-        if len(summary_text) <= 4500:
-            translated = translator.translate(summary_text)
-            if translated and translated.strip():
-                return translated.strip()
-        parts = [translator.translate(s) for s in split_sentences(summary_text) if s.strip()]
-        joined = " ".join(p.strip() for p in parts if p and p.strip())
-        if joined:
-            return joined
-    except Exception:
-        pass
-
-    # 2. Fallback: MyMemory free translation API (no extra package needed, only requests)
-    try:
-        import requests
-
-        sentences = split_sentences(summary_text) or [summary_text]
         translated_parts: List[str] = []
+        batch = ""
         for sent in sentences:
-            resp = requests.get(
-                "https://api.mymemory.translated.net/get",
-                params={"q": sent[:490], "langpair": f"{src_lang}|{tgt_lang}"},
-                timeout=10,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            txt = data.get("responseData", {}).get("translatedText", "").strip()
-            if txt:
-                translated_parts.append(txt)
+            if len(batch) + len(sent) + 1 > 1400 and batch:
+                res = translator.translate(batch.strip())
+                if res:
+                    translated_parts.append(res.strip())
+                batch = sent
+            else:
+                batch = f"{batch} {sent}".strip()
+        if batch:
+            res = translator.translate(batch.strip())
+            if res:
+                translated_parts.append(res.strip())
         if translated_parts:
             return " ".join(translated_parts)
     except Exception:
         pass
 
-    # 3. Last-resort fallback: MarianMT (if safetensors available)
-    import torch
+    # 2. Fallback: direct Google Translate public JSON endpoint via requests (zero extra packages)
+    try:
+        import requests
 
-    model, tokenizer = _load_translation_model(src_lang, tgt_lang)
-    sentences = split_sentences(summary_text) or [summary_text]
-    inputs = tokenizer(sentences, return_tensors="pt", padding=True, truncation=True, max_length=256)
-    with torch.no_grad():
-        translated_ids = model.generate(**inputs, max_new_tokens=256, num_beams=2)
-    translated_sents = tokenizer.batch_decode(translated_ids, skip_special_tokens=True)
-    return " ".join(s.strip() for s in translated_sents if s.strip())
+        translated_parts = []
+        for sent in sentences:
+            resp = requests.get(
+                "https://translate.googleapis.com/translate_a/single",
+                params={"client": "gtx", "sl": src_lang, "tl": tgt_lang, "dt": "t", "q": sent},
+                timeout=10,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            chunk_tr = "".join(seg[0] for seg in data[0] if seg and seg[0])
+            if chunk_tr.strip():
+                translated_parts.append(chunk_tr.strip())
+        if translated_parts:
+            return " ".join(translated_parts)
+    except Exception:
+        pass
+
+    # 3. Fallback: MyMemory free translation API
+    import requests
+
+    translated_parts = []
+    for sent in sentences:
+        resp = requests.get(
+            "https://api.mymemory.translated.net/get",
+            params={"q": sent[:490], "langpair": f"{src_lang}|{tgt_lang}"},
+            timeout=10,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        txt = data.get("responseData", {}).get("translatedText", "").strip()
+        if txt:
+            translated_parts.append(txt)
+    if translated_parts:
+        return " ".join(translated_parts)
+    raise RuntimeError("All translation providers failed")
 
 
 def _generate_hf_text(
