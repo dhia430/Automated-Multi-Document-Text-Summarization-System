@@ -77,10 +77,12 @@ def build_json_report(
     source_text: str,
     reference_text: str,
     records: List[Dict[str, Any]],
+    ui_lang: str = "fr",
 ) -> str:
-    """Serialize comparison, metrics, and faithfulness audit to formatted JSON."""
+    """Serialize comparison, metrics, and faithfulness audit to formatted UTF-8 JSON."""
     payload = {
         "generated_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "ui_language": ui_lang,
         "source_words": len(source_text.split()),
         "has_reference": bool(reference_text.strip()),
         "results": records,
@@ -92,16 +94,54 @@ def build_markdown_report(
     source_text: str,
     reference_text: str,
     records: List[Dict[str, Any]],
+    ui_lang: str = "fr",
 ) -> str:
-    """Generate a clean Markdown evaluation report ready for download."""
+    """Generate a clean Markdown evaluation report localized in FR, EN, or AR."""
+    headers = {
+        "fr": {
+            "title": "# Rapport d'Évaluation — Automated Text Summarization",
+            "date": "Date (UTC)",
+            "words": "Mots source",
+            "ref": "Référence fournie",
+            "yes": "Oui",
+            "no": "Non",
+            "table": "## Tableau comparatif",
+            "cols": "| Stratégie | Latence (s) | Mots | Compression (%) | ROUGE-1 | ROUGE-2 | ROUGE-L | BLEU | Fidélité (%) | Alerte |",
+            "summaries": "## Résumés générés",
+        },
+        "en": {
+            "title": "# Evaluation Report — Automated Text Summarization",
+            "date": "Date (UTC)",
+            "words": "Source words",
+            "ref": "Reference provided",
+            "yes": "Yes",
+            "no": "No",
+            "table": "## Comparison Table",
+            "cols": "| Strategy | Latency (s) | Words | Compression (%) | ROUGE-1 | ROUGE-2 | ROUGE-L | BLEU | Faithfulness (%) | Alert |",
+            "summaries": "## Generated Summaries",
+        },
+        "ar": {
+            "title": "# تقرير التقييم — نظام التلخيص التلقائي للنصوص",
+            "date": "التاريخ (UTC)",
+            "words": "عدد كلمات المصدر",
+            "ref": "ملخص مرجعي متوفر",
+            "yes": "نعم",
+            "no": "لا",
+            "table": "## جدول المقارنة",
+            "cols": "| الاستراتيجية | الزمن (ث) | الكلمات | نسبة الإيجاز (%) | ROUGE-1 | ROUGE-2 | ROUGE-L | BLEU | الموثوقية (%) | تنبيه |",
+            "summaries": "## الملخصات المُنشأة",
+        },
+    }
+    h = headers.get(ui_lang, headers["fr"])
+
     lines = [
-        "# Rapport d'Évaluation — Automated Text Summarization",
-        f"- **Date (UTC)** : {datetime.now(timezone.utc).isoformat(timespec='seconds')}",
-        f"- **Mots source** : {len(source_text.split())}",
-        f"- **Référence fournie** : {'Oui' if reference_text.strip() else 'Non'}",
+        h["title"],
+        f"- **{h['date']}** : {datetime.now(timezone.utc).isoformat(timespec='seconds')}",
+        f"- **{h['words']}** : {len(source_text.split())}",
+        f"- **{h['ref']}** : {h['yes'] if reference_text.strip() else h['no']}",
         "",
-        "## Tableau comparatif",
-        "| Stratégie | Latence (s) | Mots | Compression (%) | ROUGE-1 | ROUGE-2 | ROUGE-L | BLEU | Fidélité (%) | Alerte Hallucination |",
+        h["table"],
+        h["cols"],
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
 
@@ -109,7 +149,7 @@ def build_markdown_report(
         return "-" if val is None else str(val)
 
     for r in records:
-        alert = "Oui" if r.get("hallucination_alert") else "Non"
+        alert = h["yes"] if r.get("hallucination_alert") else h["no"]
         lines.append(
             f"| {r.get('strategy_name', '')} | {_fmt(r.get('latency_s'))} | {_fmt(r.get('summary_words'))} | "
             f"{_fmt(r.get('compression_rate_pct'))} | {_fmt(r.get('rouge1'))} | {_fmt(r.get('rouge2'))} | "
@@ -117,7 +157,7 @@ def build_markdown_report(
         )
 
     lines.append("")
-    lines.append("## Résumés générés")
+    lines.append(h["summaries"])
     for r in records:
         lines.append(f"### {r.get('strategy_name', '')}")
         lines.append(r.get("summary", ""))
@@ -127,7 +167,7 @@ def build_markdown_report(
 
 
 def _pdf_safe_text(text: str) -> str:
-    """Normalize typographic characters so built-in PDF fonts render cleanly without encoding errors."""
+    """Normalize typographic characters & ligatures for fallback Latin-1 PDF fonts."""
     replacements = {
         "—": "-",
         "–": "-",
@@ -140,6 +180,8 @@ def _pdf_safe_text(text: str) -> str:
         "€": "EUR",
         "œ": "oe",
         "Œ": "OE",
+        "ﬂ": "fl",
+        "ﬁ": "fi",
         "…": "...",
         "•": "-",
         "→": "->",
@@ -151,21 +193,62 @@ def _pdf_safe_text(text: str) -> str:
     return text.encode("latin-1", "replace").decode("latin-1")
 
 
+def _find_unicode_font() -> Optional[str]:
+    """Locate a system Unicode TTF font supporting Latin + Arabic scripts."""
+    candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+        "C:/Windows/Fonts/arial.ttf",
+        "C:/Windows/Fonts/tahoma.ttf",
+        "C:/Windows/Fonts/segoeui.ttf",
+    ]
+    for path in candidates:
+        if Path(path).exists():
+            return path
+    return None
+
+
+def _shape_pdf_text(text: str) -> str:
+    """Reshape and apply BiDi ordering when Arabic script is present."""
+    clean = text.replace("**", "").replace("ﬂ", "fl").replace("ﬁ", "fi")
+    if not any("\u0600" <= ch <= "\u06FF" for ch in clean):
+        return clean
+    try:
+        import arabic_reshaper
+        from bidi.algorithm import get_display
+
+        reshaped_lines = []
+        for line in clean.splitlines():
+            if any("\u0600" <= ch <= "\u06FF" for ch in line):
+                reshaped = arabic_reshaper.reshape(line)
+                reshaped_lines.append(get_display(reshaped))
+            else:
+                reshaped_lines.append(line)
+        return "\n".join(reshaped_lines)
+    except Exception:
+        return clean
+
+
 def build_pdf_report(
     source_text: str,
     reference_text: str,
     records: List[Dict[str, Any]],
     ui_lang: str = "fr",
 ) -> bytes:
-    """Generate an organized, easy-to-read PDF report containing summaries and key metrics."""
-    is_en = ui_lang == "en"
-    title = "Automated Text Summarization - Report" if is_en else "Rapport de Resume Automatique"
-    meta_date = f"Generated (UTC): {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M')}"
-    meta_words = (
-        f"Source length: {len(source_text.split())} words | Reference: {'Yes' if reference_text.strip() else 'No'}"
-        if is_en
-        else f"Longueur source : {len(source_text.split())} mots | Reference : {'Oui' if reference_text.strip() else 'Non'}"
-    )
+    """Generate an organized, easy-to-read PDF report with Unicode & Arabic RTL support."""
+    if ui_lang == "en":
+        title = "Automated Text Summarization - Report"
+        meta_date = f"Generated (UTC): {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M')}"
+        meta_words = f"Source length: {len(source_text.split())} words | Reference: {'Yes' if reference_text.strip() else 'No'}"
+    elif ui_lang == "ar":
+        title = "تقرير التلخيص التلقائي للنصوص"
+        meta_date = f"التاريخ (UTC): {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M')}"
+        meta_words = f"عدد كلمات المصدر: {len(source_text.split())} | مرجع: {'نعم' if reference_text.strip() else 'لا'}"
+    else:
+        title = "Rapport de Résumé Automatique"
+        meta_date = f"Généré (UTC) : {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M')}"
+        meta_words = f"Longueur source : {len(source_text.split())} mots | Référence : {'Oui' if reference_text.strip() else 'Non'}"
 
     try:
         from fpdf import FPDF
@@ -174,18 +257,30 @@ def build_pdf_report(
         pdf.set_auto_page_break(auto=True, margin=15)
         pdf.add_page()
 
+        unicode_font = _find_unicode_font()
+        use_unicode = unicode_font is not None
+        if use_unicode:
+            pdf.add_font("UniFont", "", unicode_font)
+            font_family = "UniFont"
+        else:
+            font_family = "Helvetica"
+
+        def _prep(txt: str) -> str:
+            return _shape_pdf_text(txt) if use_unicode else _pdf_safe_text(txt.replace("**", ""))
+
         # Header banner
         pdf.set_fill_color(37, 99, 235)
         pdf.set_text_color(255, 255, 255)
-        pdf.set_font("Helvetica", "B", 15)
-        pdf.cell(0, 12, _pdf_safe_text(title), ln=True, fill=True, align="C")
+        pdf.set_font(font_family, "" if use_unicode else "B", 15)
+        pdf.cell(0, 12, _prep(title), ln=True, fill=True, align="C")
         pdf.ln(3)
 
         # Metadata
         pdf.set_text_color(71, 85, 105)
-        pdf.set_font("Helvetica", "", 9)
-        pdf.cell(0, 6, _pdf_safe_text(meta_date), ln=True)
-        pdf.cell(0, 6, _pdf_safe_text(meta_words), ln=True)
+        pdf.set_font(font_family, "", 9)
+        align_dir = "R" if ui_lang == "ar" and use_unicode else "L"
+        pdf.cell(0, 6, _prep(meta_date), ln=True, align=align_dir)
+        pdf.cell(0, 6, _prep(meta_words), ln=True, align=align_dir)
         pdf.ln(4)
 
         # Each strategy section
@@ -193,46 +288,42 @@ def build_pdf_report(
             if r.get("error"):
                 continue
 
-            name = _pdf_safe_text(f"{idx}. {r.get('strategy_name', 'Strategy')}")
+            name = _prep(f"{idx}. {r.get('strategy_name', 'Strategy')}")
             pdf.set_fill_color(241, 245, 249)
             pdf.set_text_color(15, 23, 42)
-            pdf.set_font("Helvetica", "B", 11)
+            pdf.set_font(font_family, "" if use_unicode else "B", 11)
             pdf.cell(0, 8, name, ln=True, fill=True)
 
-            # Metrics line
             comp = r.get("compression_rate_pct")
             faith = r.get("faithfulness_score")
             lat = r.get("latency_s")
             words = r.get("summary_words", 0)
             alert_lbl = (
                 ("Alert: Yes" if r.get("hallucination_alert") else "Alert: No")
-                if is_en
+                if ui_lang == "en"
                 else ("Alerte : Oui" if r.get("hallucination_alert") else "Alerte : Non")
             )
-            stats_line = (
-                f"Words: {words} | Compression: {comp}% | Faithfulness: {faith}/100 | Latency: {lat}s | {alert_lbl}"
-                if is_en
-                else f"Mots : {words} | Compression : {comp}% | Fidelite : {faith}/100 | Latence : {lat}s | {alert_lbl}"
-            )
+            stats_line = f"Words: {words} | Compression: {comp}% | Faithfulness: {faith}/100 | Latency: {lat}s | {alert_lbl}"
             if r.get("rouge1") is not None:
                 stats_line += f" | ROUGE-1: {r.get('rouge1')} | ROUGE-L: {r.get('rougeL')}"
 
             pdf.set_text_color(71, 85, 105)
-            pdf.set_font("Helvetica", "I", 8.5)
-            pdf.multi_cell(0, 5, _pdf_safe_text(stats_line))
+            pdf.set_font(font_family, "" if use_unicode else "I", 8.5)
+            pdf.multi_cell(0, 5, _prep(stats_line))
             pdf.ln(1)
 
             # Summary body
+            summary_txt = r.get("summary", "")
+            has_ar = any("\u0600" <= ch <= "\u06FF" for ch in summary_txt)
             pdf.set_text_color(15, 23, 42)
-            pdf.set_font("Helvetica", "", 10.5)
-            pdf.multi_cell(0, 6, _pdf_safe_text(r.get("summary", "")))
+            pdf.set_font(font_family, "", 10.5)
+            pdf.multi_cell(0, 6, _prep(summary_txt), align="R" if (has_ar and use_unicode) else "L")
             pdf.ln(5)
 
         output = pdf.output(dest="S")
         return bytes(output) if isinstance(output, (bytes, bytearray)) else output.encode("latin-1")
 
     except ImportError:
-        # Minimal pure-Python PDF fallback if fpdf2 is not installed
         lines = [title, meta_date, meta_words, ""]
         for r in records:
             if not r.get("error"):

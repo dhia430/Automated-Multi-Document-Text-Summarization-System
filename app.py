@@ -279,8 +279,8 @@ def _render_export_buttons(records: list, key_prefix: str, lang: str) -> None:
     reference_text = st.session_state["reference_text"]
 
     clean_records = [{k: v for k, v in r.items() if k != "highlighted_html"} for r in records]
-    json_str = build_json_report(source_text, reference_text, clean_records)
-    md_str = build_markdown_report(source_text, reference_text, clean_records)
+    json_str = build_json_report(source_text, reference_text, clean_records, ui_lang=lang)
+    md_str = build_markdown_report(source_text, reference_text, clean_records, ui_lang=lang)
     pdf_bytes = build_pdf_report(source_text, reference_text, clean_records, ui_lang=lang)
 
     c1, c2, c3, _ = st.columns([1, 1, 1.2, 2])
