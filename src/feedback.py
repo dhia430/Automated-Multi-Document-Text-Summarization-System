@@ -170,13 +170,24 @@ class CompositeFeedbackBackend(FeedbackBackend):
 
 
 def _get_secret(key: str) -> Optional[str]:
-    val = None
-    if st is not None:
+    val = os.environ.get(key)
+    if val:
+        return val
+    try:
+        has_secrets = (
+            Path(".streamlit/secrets.toml").exists()
+            or (Path.home() / ".streamlit" / "secrets.toml").exists()
+            or os.environ.get("STREAMLIT_SHARING_MODE") is not None
+            or os.environ.get("HOME", "") == "/home/appuser"
+        )
+    except OSError:
+        has_secrets = False
+    if st is not None and has_secrets:
         try:
             val = st.secrets.get(key)
         except Exception:
             val = None
-    return val or os.environ.get(key)
+    return val
 
 
 def get_feedback_backend(data_dir: str | Path = "data") -> CompositeFeedbackBackend:

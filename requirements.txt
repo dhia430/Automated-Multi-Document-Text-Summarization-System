@@ -12,5 +12,6 @@ sacrebleu>=2.4.0
 bert-score>=0.3.13
 pypdf>=4.0.0
 pdfplumber>=0.11.0
+fpdf2>=2.7.9
 requests>=2.31.0
 huggingface-hub>=0.23.0

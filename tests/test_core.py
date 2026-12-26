@@ -9,9 +9,10 @@ from pathlib import Path
 
 from src.faithfulness import audit_faithfulness
 from src.feedback import FeedbackEntry, LocalCSVJSONLBackend
+from src.i18n import t
 from src.metrics import compute_concision_metrics, evaluate_summary
-from src.summarizers import chunk_text_with_overlap, run_summarization
-from src.utils import build_json_report, build_markdown_report, load_sample_texts, merge_documents
+from src.summarizers import chunk_text_with_overlap, detect_language, run_summarization
+from src.utils import build_json_report, build_markdown_report, build_pdf_report, load_sample_texts, merge_documents
 
 
 SAMPLE_TEXT = (
@@ -114,6 +115,13 @@ class TestFeedbackAndUtils(unittest.TestCase):
         self.assertEqual(parsed["results"][0]["strategy_id"], "tfidf")
         md_str = build_markdown_report(SAMPLE_TEXT, "", records)
         self.assertIn("Rapport d'Évaluation", md_str)
+        pdf_bytes = build_pdf_report(SAMPLE_TEXT, "", records, ui_lang="fr")
+        self.assertTrue(pdf_bytes.startswith(b"%PDF"))
+
+    def test_language_detection_and_i18n(self) -> None:
+        self.assertEqual(detect_language(SAMPLE_TEXT), "fr")
+        self.assertEqual(detect_language("The European Union adopted new rules for artificial intelligence."), "en")
+        self.assertNotEqual(t("fr", "run_btn"), t("en", "run_btn"))
 
 
 if __name__ == "__main__":
