@@ -194,8 +194,11 @@ def _pdf_safe_text(text: str) -> str:
 
 
 def _find_unicode_font() -> Optional[str]:
-    """Locate a system Unicode TTF font supporting Latin + Arabic scripts."""
+    """Locate a bundled or system Unicode TTF font supporting Latin + Arabic scripts."""
+    bundled = Path(__file__).resolve().parent.parent / "assets" / "fonts" / "DejaVuSans.ttf"
     candidates = [
+        str(bundled),
+        "assets/fonts/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
         "/usr/share/fonts/truetype/freefont/FreeSans.ttf",

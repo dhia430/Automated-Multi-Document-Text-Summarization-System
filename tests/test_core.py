@@ -123,6 +123,20 @@ class TestFeedbackAndUtils(unittest.TestCase):
         self.assertIn("Rapport d'Évaluation", md_str)
         pdf_bytes = build_pdf_report(SAMPLE_TEXT, "", records, ui_lang="fr")
         self.assertTrue(pdf_bytes.startswith(b"%PDF"))
+        ar_records = [
+            {
+                "strategy_id": "tfidf",
+                "strategy_name": "TF-IDF",
+                "summary": "شهدت تقنيات الذكاء الاصطناعي تطوراً كبيراً.",
+                "latency_s": 0.01,
+                "summary_words": 6,
+                "compression_rate_pct": 80.0,
+                "faithfulness_score": 90.0,
+                "hallucination_alert": False,
+            }
+        ]
+        ar_pdf = build_pdf_report("نص مصدر", "", ar_records, ui_lang="ar")
+        self.assertTrue(ar_pdf.startswith(b"%PDF"))
 
     def test_language_detection_and_i18n(self) -> None:
         self.assertEqual(detect_language(SAMPLE_TEXT), "fr")
