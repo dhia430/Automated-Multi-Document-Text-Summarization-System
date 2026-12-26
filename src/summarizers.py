@@ -349,7 +349,47 @@ def _load_translation_model(src_lang: str, tgt_lang: str) -> Tuple[Any, Any]:
 
 
 def _translate_summary(summary_text: str, src_lang: str, tgt_lang: str) -> str:
-    """Translate the short final summary sentence-by-sentence using MarianMT."""
+    """Translate the short final summary using lightweight HTTP translators (zero PyTorch RAM), with HF fallback."""
+    # 1. Primary: deep-translator (fast, 0 MB model RAM, no torch.load UnpicklingError)
+    try:
+        from deep_translator import GoogleTranslator
+
+        translator = GoogleTranslator(source=src_lang, target=tgt_lang)
+        # Translate sentence-by-sentence if long, or in one call for short summaries
+        if len(summary_text) <= 4500:
+            translated = translator.translate(summary_text)
+            if translated and translated.strip():
+                return translated.strip()
+        parts = [translator.translate(s) for s in split_sentences(summary_text) if s.strip()]
+        joined = " ".join(p.strip() for p in parts if p and p.strip())
+        if joined:
+            return joined
+    except Exception:
+        pass
+
+    # 2. Fallback: MyMemory free translation API (no extra package needed, only requests)
+    try:
+        import requests
+
+        sentences = split_sentences(summary_text) or [summary_text]
+        translated_parts: List[str] = []
+        for sent in sentences:
+            resp = requests.get(
+                "https://api.mymemory.translated.net/get",
+                params={"q": sent[:490], "langpair": f"{src_lang}|{tgt_lang}"},
+                timeout=10,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            txt = data.get("responseData", {}).get("translatedText", "").strip()
+            if txt:
+                translated_parts.append(txt)
+        if translated_parts:
+            return " ".join(translated_parts)
+    except Exception:
+        pass
+
+    # 3. Last-resort fallback: MarianMT (if safetensors available)
     import torch
 
     model, tokenizer = _load_translation_model(src_lang, tgt_lang)
