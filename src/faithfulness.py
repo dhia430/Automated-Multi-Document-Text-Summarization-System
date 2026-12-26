@@ -26,7 +26,7 @@ _PROPER_NOUN_RE = re.compile(
 
 
 def _content_tokens(text: str) -> List[str]:
-    tokens = re.findall(r"[a-zà-öø-ÿ0-9]{2,}", text.lower())
+    tokens = re.findall(r"[\u0600-\u06FFa-zà-öø-ÿ0-9]{2,}", text.lower())
     return [t for t in tokens if t not in STOPWORDS_FR_EN]
 
 

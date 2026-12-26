@@ -66,11 +66,12 @@ def _render_sidebar(samples: list, lang: str) -> dict:
     st.sidebar.subheader(t(lang, "sec_target_lang"))
     target_lang_choice = st.sidebar.selectbox(
         t(lang, "target_lang_label"),
-        options=["auto", "fr", "en"],
+        options=["auto", "fr", "en", "ar"],
         format_func=lambda code: {
             "auto": t(lang, "target_lang_auto"),
             "fr": t(lang, "target_lang_fr"),
             "en": t(lang, "target_lang_en"),
+            "ar": t(lang, "target_lang_ar"),
         }[code],
         help=t(lang, "target_lang_help"),
     )
@@ -103,7 +104,11 @@ def _render_sidebar(samples: list, lang: str) -> dict:
         value=False,
         help=t(lang, "enable_bert_help"),
     )
-    eval_lang = st.sidebar.selectbox("BERTScore lang", options=["fr", "en"], index=0 if lang == "fr" else 1)
+    eval_lang = st.sidebar.selectbox(
+        "BERTScore lang",
+        options=["fr", "en", "ar"],
+        index={"fr": 0, "en": 1, "ar": 2}.get(lang, 0),
+    )
 
     return {
         "selected_strategies": selected_strategies,
@@ -216,7 +221,7 @@ def _execute_pipeline(cfg: dict) -> None:
         display_summary = raw_summary
         if res.ok and cfg["structured_format"] and "**" not in raw_summary:
             out_lang = res.metadata.get("target_lang")
-            if out_lang not in ("fr", "en"):
+            if out_lang not in ("fr", "en", "ar"):
                 out_lang = res.metadata.get("source_lang", lang)
             display_summary = format_structured_summary(raw_summary, lang=out_lang)
 
@@ -543,18 +548,27 @@ def main() -> None:
     _init_session_state()
     samples = load_sample_texts()
 
-    # Top bar with title and bilingual UI switcher
-    hdr_col, lang_col = st.columns([4, 1])
+    # Top bar with title and multilingual UI switcher (FR / EN / AR)
+    hdr_col, lang_col = st.columns([3.5, 1.5])
     with lang_col:
+        lang_labels = {"fr": "Français", "en": "English", "ar": "العربية"}
+        label_to_code = {v: k for k, v in lang_labels.items()}
         chosen_ui = st.radio(
-            "🌐 Language / Langue",
-            options=["Français", "English"],
-            index=0 if st.session_state["ui_lang"] == "fr" else 1,
+            "🌐 Language / Langue / اللغة",
+            options=list(lang_labels.values()),
+            index=["fr", "en", "ar"].index(st.session_state["ui_lang"])
+            if st.session_state["ui_lang"] in ("fr", "en", "ar")
+            else 0,
             horizontal=True,
         )
-        st.session_state["ui_lang"] = "fr" if chosen_ui == "Français" else "en"
+        st.session_state["ui_lang"] = label_to_code[chosen_ui]
 
     lang = st.session_state["ui_lang"]
+    if lang == "ar":
+        st.markdown(
+            "<style>.main .block-container, textarea { direction: rtl; text-align: right; }</style>",
+            unsafe_allow_html=True,
+        )
     with hdr_col:
         st.title(t(lang, "app_title"))
         st.caption(t(lang, "app_caption"))

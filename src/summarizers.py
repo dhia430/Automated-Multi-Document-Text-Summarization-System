@@ -77,7 +77,15 @@ STOPWORDS_EN = {
     "with", "would", "you", "your", "yours",
 }
 
-STOPWORDS_FR_EN = STOPWORDS_FR | STOPWORDS_EN
+STOPWORDS_AR = {
+    "في", "من", "على", "إلى", "عن", "هذا", "هذه", "التي", "الذي", "الذين", "أن", "إن",
+    "كان", "كانت", "لا", "لم", "لن", "ما", "مع", "هو", "هي", "هم", "كل", "كما", "أو",
+    "ثم", "بين", "عند", "قد", "تم", "بعد", "قبل", "أي", "لكن", "حتى", "ذلك", "تلك",
+    "أكثر", "بشكل", "خلال", "نحو", "حول", "هناك", "هنا", "منذ", "حيث", "إذا", "بل",
+    "و", "ف", "ب", "ل", "ك", "ال", "به", "بها", "له", "لها", "منه", "منها", "فيه", "فيها",
+}
+
+STOPWORDS_FR_EN = STOPWORDS_FR | STOPWORDS_EN | STOPWORDS_AR
 
 
 AVAILABLE_STRATEGIES: Dict[str, Dict[str, Any]] = {
@@ -124,23 +132,27 @@ AVAILABLE_STRATEGIES: Dict[str, Dict[str, Any]] = {
 
 
 def detect_language(text: str) -> str:
-    """Lightweight FR vs EN language detection using stopword hit counts."""
+    """Lightweight AR / FR / EN language detection using script & stopword hit counts."""
+    arabic_chars = len(re.findall(r"[\u0600-\u06FF]", text))
+    latin_chars = len(re.findall(r"[a-zA-ZÀ-ÖØ-öø-ÿ]", text))
+    if arabic_chars > latin_chars and arabic_chars >= 5:
+        return "ar"
+
     tokens = re.findall(r"[a-zà-öø-ÿ]+", text.lower())
     if not tokens:
         return "en"
     fr_hits = sum(1 for tok in tokens if tok in STOPWORDS_FR)
     en_hits = sum(1 for tok in tokens if tok in STOPWORDS_EN)
-    # Extra French diacritic signal
     diacritic_hits = len(re.findall(r"[éèêëàâùûîïôçœ]", text.lower()))
     return "fr" if (fr_hits + diacritic_hits * 0.5) >= en_hits else "en"
 
 
 def split_sentences(text: str) -> List[str]:
-    """Split text into clean sentences without requiring external NLTK downloads."""
+    """Split text into clean sentences (FR/EN/AR) without requiring external NLTK downloads."""
     cleaned = re.sub(r"\s+", " ", text).strip()
     if not cleaned:
         return []
-    parts = re.split(r"(?<=[.!?])\s+(?=[A-ZÀ-ÖØ-Þ0-9\"'«(])", cleaned)
+    parts = re.split(r"(?<=[.!?؟۔])\s+(?=[A-ZÀ-ÖØ-Þ0-9\"'«(\u0600-\u06FF])", cleaned)
     return [s.strip() for s in parts if s.strip()]
 
 
@@ -424,6 +436,8 @@ def format_structured_summary(summary_text: str, lang: str = "fr") -> str:
     bullets = "\n".join(f"- {s}" for s in sentences[1:])
     if lang == "en":
         return f"**Overview**\n{overview}\n\n**Key Points**\n{bullets}"
+    if lang == "ar":
+        return f"**نظرة عامة**\n{overview}\n\n**النقاط الرئيسية**\n{bullets}"
     return f"**Synthèse générale**\n{overview}\n\n**Points clés**\n{bullets}"
 
 
@@ -441,6 +455,8 @@ def _call_llm_api(
         lang_rule = "Write the summary strictly in French, even if the source text is in another language."
     elif target_language == "en":
         lang_rule = "Write the summary strictly in English, even if the source text is in another language."
+    elif target_language == "ar":
+        lang_rule = "Write the summary strictly in Arabic (العربية), even if the source text is in another language."
     else:
         lang_rule = "Preserve the original language of the source text."
 
@@ -530,10 +546,10 @@ def run_summarization(
             on_progress(min(1.0, max(0.0, frac)), msg)
 
     def _maybe_translate(summary_text: str) -> str:
-        if target_language not in {"fr", "en"} or target_language == source_lang:
+        if target_language not in {"fr", "en", "ar"} or target_language == source_lang:
             return summary_text
         try:
-            _report(0.95, f"Traduction du résumé ({source_lang.upper()} → {target_language.upper()})...")
+            _report(0.95, f"Traduction ({source_lang.upper()} → {target_language.upper()})...")
             return _translate_summary(summary_text, source_lang, target_language)
         except Exception as exc:
             warnings.append(

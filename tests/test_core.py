@@ -127,7 +127,9 @@ class TestFeedbackAndUtils(unittest.TestCase):
     def test_language_detection_and_i18n(self) -> None:
         self.assertEqual(detect_language(SAMPLE_TEXT), "fr")
         self.assertEqual(detect_language("The European Union adopted new rules for artificial intelligence."), "en")
+        self.assertEqual(detect_language("شهدت تقنيات الذكاء الاصطناعي تطوراً كبيراً في تلخيص النصوص."), "ar")
         self.assertNotEqual(t("fr", "run_btn"), t("en", "run_btn"))
+        self.assertNotEqual(t("ar", "run_btn"), t("fr", "run_btn"))
         structured = format_structured_summary(SAMPLE_TEXT, lang="en")
         self.assertIn("**Overview**", structured)
         self.assertIn("**Key Points**", structured)
