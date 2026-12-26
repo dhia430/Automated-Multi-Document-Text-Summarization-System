@@ -1,0 +1,196 @@
+"""Structured user feedback persistence with abstract local + remote backends."""
+
+from __future__ import annotations
+
+import csv
+import json
+import os
+from abc import ABC, abstractmethod
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+try:
+    import streamlit as st
+except ImportError:  # pragma: no cover
+    st = None
+
+
+@dataclass
+class FeedbackEntry:
+    """Structured human evaluation record."""
+
+    strategy_id: str
+    strategy_name: str
+    faithfulness_rating: int
+    concision_rating: int
+    fluency_rating: int
+    hallucination_detected: bool
+    comment: str = ""
+    source_words: int = 0
+    summary_words: int = 0
+    document_label: str = "custom"
+    timestamp_utc: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.timestamp_utc:
+            self.timestamp_utc = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+class FeedbackBackend(ABC):
+    """Abstract interface for feedback persistence."""
+
+    name: str = "base"
+
+    @abstractmethod
+    def save(self, entry: FeedbackEntry) -> Tuple[bool, str]:
+        """Persist a feedback entry and return (success, status_message)."""
+
+    def load_all(self) -> List[Dict[str, Any]]:
+        """Return stored feedback entries if supported by the backend."""
+        return []
+
+
+class LocalCSVJSONLBackend(FeedbackBackend):
+    """Local dev persistence writing both JSONL and CSV files."""
+
+    name = "local_csv_jsonl"
+
+    def __init__(self, data_dir: str | Path = "data") -> None:
+        self.data_dir = Path(data_dir)
+        self.jsonl_path = self.data_dir / "feedback.jsonl"
+        self.csv_path = self.data_dir / "feedback.csv"
+
+    def save(self, entry: FeedbackEntry) -> Tuple[bool, str]:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        record = entry.to_dict()
+
+        with self.jsonl_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+        write_header = not self.csv_path.exists() or self.csv_path.stat().st_size == 0
+        with self.csv_path.open("a", encoding="utf-8", newline="") as fh:
+            writer = csv.DictWriter(fh, fieldnames=list(record.keys()))
+            if write_header:
+                writer.writeheader()
+            writer.writerow(record)
+
+        return True, f"Enregistré localement ({self.jsonl_path.as_posix()} & {self.csv_path.as_posix()})"
+
+    def load_all(self) -> List[Dict[str, Any]]:
+        if not self.jsonl_path.exists():
+            return []
+        rows: List[Dict[str, Any]] = []
+        with self.jsonl_path.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rows.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+        return rows
+
+
+class WebhookFeedbackBackend(FeedbackBackend):
+    """Remote HTTP Webhook connector (e.g., n8n, Make, Zapier, custom API)."""
+
+    name = "webhook"
+
+    def __init__(self, webhook_url: str, timeout_s: float = 10.0) -> None:
+        self.webhook_url = webhook_url
+        self.timeout_s = timeout_s
+
+    def save(self, entry: FeedbackEntry) -> Tuple[bool, str]:
+        import requests
+
+        resp = requests.post(self.webhook_url, json=entry.to_dict(), timeout=self.timeout_s)
+        resp.raise_for_status()
+        return True, "Transmis au connecteur Webhook distant"
+
+
+class HuggingFaceDatasetBackend(FeedbackBackend):
+    """Optional Hugging Face Datasets Hub connector for Streamlit Cloud persistence."""
+
+    name = "hf_dataset"
+
+    def __init__(self, token: str, repo_id: str, local_jsonl: Path) -> None:
+        self.token = token
+        self.repo_id = repo_id
+        self.local_jsonl = local_jsonl
+
+    def save(self, entry: FeedbackEntry) -> Tuple[bool, str]:
+        from huggingface_hub import HfApi
+
+        if not self.local_jsonl.exists():
+            return False, "Fichier JSONL local introuvable pour sync HF Hub"
+
+        api = HfApi(token=self.token)
+        api.upload_file(
+            path_or_fileobj=str(self.local_jsonl),
+            path_in_repo="feedback.jsonl",
+            repo_id=self.repo_id,
+            repo_type="dataset",
+            commit_message=f"Add feedback {entry.timestamp_utc}",
+        )
+        return True, f"Synchronisé sur Hugging Face Dataset ({self.repo_id})"
+
+
+class CompositeFeedbackBackend(FeedbackBackend):
+    """Saves locally first, then forwards to any configured remote connectors."""
+
+    name = "composite"
+
+    def __init__(self, local_backend: LocalCSVJSONLBackend, remote_backends: List[FeedbackBackend]) -> None:
+        self.local_backend = local_backend
+        self.remote_backends = remote_backends
+
+    def save(self, entry: FeedbackEntry) -> Tuple[bool, str]:
+        ok_local, local_msg = self.local_backend.save(entry)
+        messages = [local_msg]
+        all_ok = ok_local
+
+        for backend in self.remote_backends:
+            try:
+                ok_remote, remote_msg = backend.save(entry)
+                messages.append(remote_msg)
+                all_ok = all_ok and ok_remote
+            except Exception as exc:
+                messages.append(f"Échec connecteur {backend.name}: {type(exc).__name__}: {exc}")
+
+        return all_ok, " | ".join(messages)
+
+    def load_all(self) -> List[Dict[str, Any]]:
+        return self.local_backend.load_all()
+
+
+def _get_secret(key: str) -> Optional[str]:
+    val = None
+    if st is not None:
+        try:
+            val = st.secrets.get(key)
+        except Exception:
+            val = None
+    return val or os.environ.get(key)
+
+
+def get_feedback_backend(data_dir: str | Path = "data") -> CompositeFeedbackBackend:
+    """Build the active feedback backend from environment / st.secrets."""
+    local_backend = LocalCSVJSONLBackend(data_dir=data_dir)
+    remotes: List[FeedbackBackend] = []
+
+    webhook_url = _get_secret("FEEDBACK_WEBHOOK_URL")
+    if webhook_url:
+        remotes.append(WebhookFeedbackBackend(webhook_url))
+
+    hf_token = _get_secret("HF_TOKEN")
+    hf_repo = _get_secret("HF_FEEDBACK_REPO")
+    if hf_token and hf_repo:
+        remotes.append(HuggingFaceDatasetBackend(hf_token, hf_repo, local_backend.jsonl_path))
+
+    return CompositeFeedbackBackend(local_backend, remotes)
